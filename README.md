@@ -7,9 +7,10 @@
 处理。
 
 - 纯标准库实现（Python 3.11），无第三方依赖。
-- 34 个单元/回归测试；一个可复跑的演示与证明脚本。
+- 57 个单元/回归测试；可复跑的演示、证明与纸页领取端校验脚本。
 
 ## 一分钟上手
+
 
 ```bash
 # 1) 生成随信素材（wire 邮箱 JSON）与本地供图站文件
@@ -42,7 +43,57 @@ python3 -m reading_room.browse --edition work/edition --out work/bundle
 ```bash
 python3 tools/demo.py /tmp/demo_out
 python3 -m tools.proof          # 纯文本证明报告
+python3 tools/desk_demo.py /tmp/desk_out   # 纸页领取端实况（补印/名额/双窗）
+python3 baseline_checks/page_claims.py     # 纸页领取端不变量校验
 python3 -m unittest discover -s tests -v
+```
+
+## 纸页领取端（`reading_room/manifest.py` + `reading_room/loopdesk.py`）
+
+题目允许“只靠两份响应文件”蒙混，这里改为**真的把打印领取做出来**：领取端会
+实际渲染合规打印件（HTML）并落盘，所有名额与发放都以读者为单位记账。
+
+**封刊端（`manifest.py`）** 把封存版整理成“页面清单”：每个页面记录它**实际所含
+的素材范围**（按所有权键 `owner::asset_id`、可替换状态与内容摘要 sha256）和它
+**可受理的版次**（素材范围相同的封存版次会合并列举）。清单同时给出
+`record_schema` 与 `distinction_report()`，用带命名空间的 id（`page:` / `resv:` /
+`legacy:`）和各自的判别字段，把**页面、预约、旧件**三者区分开——哪怕它们指向同一
+页面、甚至复用了同一个联号。
+
+**纸页领取端（`loopdesk.py`，`PrintDesk`）** 的规则逐条对应题目：
+
+| 要求 | 实现 / 测试 |
+|---|---|
+| 每位读者只准领取两张面页（名额） | `quota_total=2`；`QuotaTests.test_only_two_distinct_pages` |
+| 已确认的领取能补印一次 | `reprint()`；仅在有原件后可用 |
+| 补印/重送**不多花名额** | 补印不计 `redeemed`；`test_reprint_does_not_spend_another_page` |
+| 实际纸页发放次数不因人数或重送增加 | 发放键 `(reservation_id, copy_kind)` 幂等；`test_physical_count_not_multiplied_by_heads_or_resends` |
+| 保存联号、物理领取状态、纸额 | 每窗 `ledger`：`serial` / `physical_state` / `paper_allowance` |
+| 无许可页不出样 | `NoPermitError` 在渲染前拒绝，目录无任何文件 |
+| 同一夹迟到两次不增加纸页 | `receive` 幂等识别迟到重复，无新名额/发放 |
+| 已领失败前后都能回查 | `history()` 审计，失败与成功同表 |
+| 换失去能力的设备，看剩余领取变化 | `switch_device()`：名额不变，仅 `deliverable_here` 改变 |
+
+**双窗竞争（题目指定场景）**：一个签妥预约被两窗看到——一窗只剩窄纸（出不了宽幅
+多图页），另一窗尚未对账。`resolve_two_windows()` 采用题目允许的**先留住批准页的
+物理出件、再处理迟到收件**：在能出该页的窗口先 `hold` 出件，吸收迟到/重复收件
+（不增加任何名额或发放），对账迟到窗口，最后**只真交一次**。测试
+`TwoWindowTests` 断言 `deliveries >= 1`、纸页仍只兌付 1 张、名额余量正确。
+
+“只剩窄纸”的窗口：页面按纸张规格记为 `wide`（多图页需宽纸），只有 `narrow` 的
+窗口 `can_produce` 为假，因此它既不能真交也不能留住出件——这正是把它排除在
+“真交窗口”之外、并改由可出该页的窗口 hold-then-late 的原因。
+
+命令行也接上了（`manifest` / `desk` 子命令），可端到端实跑：
+
+```bash
+python3 -m reading_room.cli manifest --edition work/edition --output work/manifest.json
+python3 -m reading_room.cli desk --manifest work/manifest.json --edition work/edition \
+        --state work/desk.json --out work/claims --action receive --payload resv.json
+python3 -m reading_room.cli desk ... --action resolve \
+        --reservation-id resv:1 --windows w-narrow,w-late
+python3 -m reading_room.cli desk ... --action issue \
+        --reservation-id resv:1 --window-id w-room --copy-kind reprint
 ```
 
 ## 选定的交付方案
@@ -137,16 +188,24 @@ reading_room/
   wire.py     wire 邮箱模型：信件、活动、通道、地图说明；校验
   supply.py   本地供图站 + 追加式请求日志（只能看见请求）
   edition.py  封存（到刊时取公共图一次、绝不取订户图）+ 本地版读写 + 替代图
+  manifest.py 封刊端页面清单：素材范围、可受理版次、页面/预约/旧件区分
+  loopdesk.py 纸页领取端：名额、补印、联号/物理状态/纸额、双窗 hold-then-late
   routing.py  基于已交付通道的 Dijkstra；单向、楼梯、无障碍模式
   reader.py   离线翻阅/选择/打印（文本与 HTML）
   browse.py   生成整套离线 HTML 读本（相对链接、本地图片）
   fixtures.py 确定性素材生成（含“同貌异主”图与缺失图）
-  cli.py      import / browse / print / bases 入口
+  cli.py      import / browse / print / bases / manifest / desk 入口
 tools/
   demo.py     一键实况演示（写出可检查的产物）
+  desk_demo.py 纸页领取端实况演示（补印/名额/双窗/设备切换）
   proof.py    纯文本证明报告
+baseline_checks/
+  directed_walk.py   修订单向地图的离线路线
+  sealed_picture.py  离线重开封存版的图归属
+  page_claims.py     纸页领取端不变量
 tests/
-  test_reading_room.py  34 个测试
+  test_reading_room.py  34 个阅读/封存/路线测试
+  test_print_desk.py    23 个清单/领取端测试
 fixtures/      生成的 wire 邮箱 JSON（含修订地图变体）
 supply_station/assets/  本地供图站文件
 ```

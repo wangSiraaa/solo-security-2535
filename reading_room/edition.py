@@ -381,7 +381,9 @@ def _now_iso() -> str:
 
 
 def _now_stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # Microsecond precision so two seals of the same issue in the same second
+    # still get distinct edition ids (needed to track acceptable editions).
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
 
 # ---------------------------------------------------------------------------
